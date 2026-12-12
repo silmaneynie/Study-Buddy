@@ -1,11 +1,12 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from './supabaseClient'
 import './App.css'
 
 function App() {
   const [loggedIn, setLoggedIn] = useState(false)
   const [currentUser, setCurrentUser] = useState(null)
+  const [studyPartner, setStudyPartner] = useState(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [authBusy, setAuthBusy] = useState(false)
   const [isRegister, setIsRegister] = useState(false)
@@ -42,14 +43,17 @@ function App() {
 
   const [seconds, setSeconds] = useState(25 * 60)
   const [timerRunning, setTimerRunning] = useState(false)
-  const [chatMessages, setChatMessages] = useState([
-    {
-      id: 1,
-      sender: 'Nadia',
-      message: 'Hai! Yuk mulai belajar bersama.',
-    },
-  ])
+  const [chatMessages, setChatMessages] = useState([])
   const [chatInput, setChatInput] = useState('')
+
+  const [studyRooms, setStudyRooms] = useState([])
+  const [selectedRoom, setSelectedRoom] = useState(null)
+  const [roomPartner, setRoomPartner] = useState(null)
+  const [roomsLoading, setRoomsLoading] = useState(false)
+  const [roomError, setRoomError] = useState('')
+  const [chatLoading, setChatLoading] = useState(false)
+  const selectedRoomIdRef = useRef(null)
+
 
   async function loadUserData(authUser) {
     if (!authUser) return
@@ -129,6 +133,44 @@ function App() {
     }
   }
 
+
+  useEffect(() => {
+    let isMounted = true
+
+    async function checkSession() {
+      try {
+        const { data, error } = await supabase.auth.getSession()
+
+        if (error) {
+          throw error
+        }
+
+        if (!isMounted) return
+
+        const user = data.session?.user || null
+
+        setCurrentUser(user)
+        setLoggedIn(Boolean(user))
+
+        if (user) {
+          await loadUserData(user)
+        }
+      } catch (error) {
+        console.error('Gagal memeriksa sesi login:', error)
+      } finally {
+        if (isMounted) {
+          setAuthLoading(false)
+        }
+      }
+    }
+
+    checkSession()
+
+    return () => {
+      isMounted = false
+    }
+  }, [])
+
   async function loadPartners() {
     if (!currentUser) {
       setPartners([])
@@ -188,7 +230,7 @@ function App() {
         topic: preference.topic || '',
         method: item.study_method || '',
         initials: name.trim().charAt(0).toUpperCase() || 'M',
-        description: 'Mahasiswa yang terdaftar di STUDY MATCH.',
+        description: 'Mahasiswa yang terdaftar di STUDY BUDDY.',
       }
     })
 
@@ -217,11 +259,149 @@ function App() {
     setPartnersLoading(false)
   }
 
+
+  async function loadStudyRooms() {
+    if (!currentUser) {
+      setStudyRooms([])
+      setSelectedRoom(null)
+      setRoomPartner(null)
+      return
+    }
+
+    setRoomsLoading(true)
+    setRoomError('')
+
+    const { data: rooms, error } = await supabase
+      .from('study_rooms')
+      .select('*')
+      .or(
+        `user_one.eq.${currentUser.id},user_two.eq.${currentUser.id}`
+      )
+      .order('created_at', { ascending: false })
+
+    if (error) {
+      console.error('Gagal mengambil Study Room:', error.message)
+      setRoomError(error.message)
+      setRoomsLoading(false)
+      return
+    }
+
+    setStudyRooms(rooms || [])
+
+    if (!rooms || rooms.length === 0) {
+      setSelectedRoom(null)
+      setRoomPartner(null)
+      setRoomsLoading(false)
+      return
+    }
+
+    const room = rooms.find((item) => item.id === selectedRoomIdRef.current) || rooms[0]
+    selectedRoomIdRef.current = room.id
+    setSelectedRoom(room)
+
+    const partnerId =
+      room.user_one === currentUser.id
+        ? room.user_two
+        : room.user_one
+
+    const { data: partner, error: partnerError } = await supabase
+      .from('profiles')
+      .select('id, full_name, university, major')
+      .eq('id', partnerId)
+      .maybeSingle()
+
+    if (partnerError) {
+      console.error('Gagal mengambil profil partner:', partnerError.message)
+      setRoomError(partnerError.message)
+    } else {
+      setRoomPartner(partner)
+    }
+
+    setRoomsLoading(false)
+  }
+
+
+async function loadChatMessages() {
+  if (!selectedRoom) {
+    setChatMessages([])
+    return
+  }
+
+  setChatLoading(true)
+
+  const { data, error } = await supabase
+    .from('study_messages')
+    .select('*')
+    .eq('room_id', selectedRoom.id)
+    .order('created_at', { ascending: true })
+
+  if (error) {
+    console.error('Gagal mengambil pesan:', error.message)
+    setChatLoading(false)
+    return
+  }
+
+  setChatMessages(data || [])
+  setChatLoading(false)
+}
+
+
+
+async function sendMessage(event) {
+  event.preventDefault()
+
+  if (!currentUser || !selectedRoom) {
+    alert('Belum ada Study Room yang dipilih.')
+    return
+  }
+
+  const messageText = chatInput.trim()
+  if (!messageText) return
+
+  setChatLoading(true)
+
+  const { data, error } = await supabase
+    .from('study_messages')
+    .insert({
+      room_id: selectedRoom.id,
+      sender_id: currentUser.id,
+      message: messageText,
+    })
+    .select()
+    .single()
+
+  if (error) {
+    alert('Pesan gagal dikirim: ' + error.message)
+    setChatLoading(false)
+    return
+  }
+
+  setChatMessages((previous) => {
+    if (previous.some((item) => item.id === data.id)) {
+      return previous
+    }
+
+    return [...previous, data]
+  })
+
+  setChatInput('')
+  setChatLoading(false)
+}
+
+
+
+
+  
   async function sendPartnerRequest(receiverId) {
-    if (!currentUser) return alert('Silakan login terlebih dahulu.')
+    if (!currentUser) {
+      alert('Silakan login terlebih dahulu.')
+      return
+    }
+
     if (partnerRequests[receiverId]) return
 
     setPartnerActionBusy(true)
+
     const { data, error } = await supabase
       .from('partner_requests')
       .insert({
@@ -231,71 +411,175 @@ function App() {
       })
       .select()
       .single()
+
     setPartnerActionBusy(false)
 
     if (error) {
-      alert('Permintaan partner gagal dikirim: ' + error.message)
+      alert('Gagal mengirim permintaan: ' + error.message)
       return
     }
 
     setPartnerRequests((previous) => ({
       ...previous,
-      [receiverId]: { id: data.id, status: data.status, direction: 'sent' },
+      [receiverId]: {
+        id: data.id,
+        status: data.status,
+        direction: 'sent',
+      },
     }))
+
     alert('Permintaan belajar berhasil dikirim!')
   }
 
   async function respondToPartnerRequest(requestId, otherUserId, nextStatus) {
+
+    if (!currentUser) return alert('Silakan login terlebih dahulu.')
+
     setPartnerActionBusy(true)
+
     const { data, error } = await supabase
       .from('partner_requests')
       .update({ status: nextStatus })
       .eq('id', requestId)
       .select()
       .single()
-    setPartnerActionBusy(false)
 
     if (error) {
+      setPartnerActionBusy(false)
       alert('Gagal memperbarui permintaan: ' + error.message)
       return
     }
 
+    if (nextStatus === 'accepted') {
+      const [userOne, userTwo] = [
+        currentUser.id,
+        otherUserId,
+      ].sort()
+
+      const { data: existingRoom, error: roomSearchError } = await supabase
+        .from('study_rooms')
+        .select('*')
+        .eq('user_one', userOne)
+        .eq('user_two', userTwo)
+        .maybeSingle()
+
+      if (roomSearchError) {
+        setPartnerActionBusy(false)
+        alert('Gagal memeriksa ruang belajar: ' + roomSearchError.message)
+        return
+      }
+
+      if (!existingRoom) {
+        const { error: roomCreateError } = await supabase
+          .from('study_rooms')
+          .insert({
+            user_one: userOne,
+            user_two: userTwo,
+          })
+
+        if (roomCreateError) {
+          setPartnerActionBusy(false)
+          alert('Gagal membuat ruang belajar: ' + roomCreateError.message)
+          return
+        }
+      }
+    }
+    
+        if (nextStatus === 'accepted') {
+      await loadStudyRooms()
+    }
+
     setPartnerRequests((previous) => ({
       ...previous,
-      [otherUserId]: { id: data.id, status: data.status, direction: 'received' },
+      [otherUserId]: {
+        id: data.id,
+        status: data.status,
+        direction: 'received',
+      },
     }))
-    setIncomingRequests((previous) => previous.filter((request) => request.id !== requestId))
-    alert(nextStatus === 'accepted' ? 'Permintaan partner diterima!' : 'Permintaan partner ditolak.')
+
+    setIncomingRequests((previous) =>
+      previous.filter((request) => request.id !== requestId)
+    )
+
+    setPartnerActionBusy(false)
+
+    alert(
+      nextStatus === 'accepted'
+        ? 'Partner diterima! Ruang belajar berhasil disiapkan.'
+        : 'Permintaan partner ditolak.'
+    )
   }
-
-  useEffect(() => {
-    let active = true
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!active) return
-      setCurrentUser(session?.user || null)
-      setLoggedIn(Boolean(session?.user))
-      if (session?.user) loadUserData(session.user)
-      setAuthLoading(false)
-    })
-
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!active) return
-      setCurrentUser(session?.user || null)
-      setLoggedIn(Boolean(session?.user))
-      if (!session?.user) {
-        setSchedules([])
-      }
-    })
-
-    return () => {
-      active = false
-      subscription.unsubscribe()
-    }
-  }, [])
 
   useEffect(() => {
     if (currentUser) loadPartners()
   }, [currentUser])
+  useEffect(() => {
+    if (currentUser) {
+     loadStudyRooms()
+    }
+  }, [currentUser])
+
+useEffect(() => {
+  if (!currentUser) return
+
+  const channel = supabase
+    .channel(`rooms-${currentUser.id}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'study_rooms',
+      },
+      () => {
+        loadStudyRooms()
+        loadPartners()
+      }
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [currentUser?.id])
+
+useEffect(() => {
+  if (!selectedRoom) {
+    setChatMessages([])
+    return
+  }
+
+  loadChatMessages()
+
+  const channel = supabase
+    .channel('study-room-' + selectedRoom.id)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'study_messages',
+        filter: 'room_id=eq.' + selectedRoom.id,
+      },
+      (payload) => {
+        const newMessage = payload.new
+
+        setChatMessages((previous) => {
+          if (previous.some((item) => item.id === newMessage.id)) {
+            return previous
+          }
+
+          return [...previous, newMessage]
+        })
+      }
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}, [selectedRoom?.id])
 
   useEffect(() => {
     if (!timerRunning) return
@@ -313,6 +597,63 @@ function App() {
 
     return () => clearInterval(interval)
   }, [timerRunning])
+
+  const acceptedPartners = partners.filter(
+    (partner) => partnerRequests[partner.id]?.status === 'accepted'
+  )
+
+  async function openStudyRoomWithPartner(partner) {
+    if (!currentUser) return alert('Silakan login terlebih dahulu.')
+
+    setRoomsLoading(true)
+    setRoomError('')
+
+    const [userOne, userTwo] = [currentUser.id, partner.id].sort()
+
+    const { data: existingRoom, error: searchError } = await supabase
+      .from('study_rooms')
+      .select('*')
+      .eq('user_one', userOne)
+      .eq('user_two', userTwo)
+      .maybeSingle()
+
+    if (searchError) {
+      setRoomError(searchError.message)
+      setRoomsLoading(false)
+      return
+    }
+
+    let room = existingRoom
+
+    if (!room) {
+      const { data: createdRoom, error: createError } = await supabase
+        .from('study_rooms')
+        .insert({ user_one: userOne, user_two: userTwo })
+        .select()
+        .single()
+
+      if (createError) {
+        setRoomError(createError.message)
+        setRoomsLoading(false)
+        return
+      }
+
+      room = createdRoom
+    }
+
+    selectedRoomIdRef.current = room.id
+    setStudyRooms((previous) =>
+      previous.some((item) => item.id === room.id) ? previous : [room, ...previous]
+    )
+    setSelectedRoom(room)
+    setRoomPartner({
+      id: partner.id,
+      full_name: partner.name,
+      university: partner.university,
+      major: partner.major,
+    })
+    setRoomsLoading(false)
+  }
 
   function formatTime(totalSeconds) {
     const minutes = Math.floor(totalSeconds / 60)
@@ -367,7 +708,7 @@ function App() {
       setCurrentUser(data.user)
       setLoggedIn(true)
       await loadUserData(data.user)
-      alert('Registrasi berhasil! Selamat datang di STUDY MATCH.')
+      alert('Registrasi berhasil! Selamat datang di STUDY BUDDY.')
     } else {
       alert('Registrasi berhasil. Silakan cek email untuk verifikasi akun, lalu login.')
     }
@@ -477,22 +818,7 @@ function App() {
     setSchedules((previous) => previous.filter((schedule) => schedule.id !== id))
   }
 
-  function sendMessage(event) {
-    event.preventDefault()
-
-    if (!chatInput.trim()) return
-
-    setChatMessages((previous) => [
-      ...previous,
-      {
-        id: Date.now(),
-        sender: studentName,
-        message: chatInput,
-      },
-    ])
-
-    setChatInput('')
-  }
+  
 
   function renderDashboard() {
     return (
@@ -568,7 +894,7 @@ function App() {
               </div>
             ))}
             {partners.length === 0 && (
-              <p className="empty-text">Belum ada mahasiswa lain yang terdaftar. Ajak temanmu membuat akun STUDY MATCH!</p>
+              <p className="empty-text">Belum ada mahasiswa lain yang terdaftar. Ajak temanmu membuat akun STUDY BUDDY!</p>
             )}
           </div>
         </section>
@@ -677,7 +1003,7 @@ function App() {
         {!partnersLoading && !partnerLoadError && partners.length === 0 && (
           <div className="content-card">
             <p className="empty-text">
-              Belum ada mahasiswa lain yang terdaftar. Ajak temanmu membuat akun dan melengkapi profil di STUDY MATCH.
+              Belum ada mahasiswa lain yang terdaftar. Ajak temanmu membuat akun dan melengkapi profil di STUDY BUDDY.
             </p>
           </div>
         )}
@@ -965,6 +1291,82 @@ function App() {
           <p>Belajar bersama, fokus bersama, dan capai tujuanmu.</p>
         </div>
 
+
+<div className="content-card">
+  <div className="section-heading">
+    <div>
+      <h2>My Accepted Partners 💜</h2>
+      <p>
+        Pilih partner yang ingin kamu ajak belajar.
+      </p>
+    </div>
+  </div>
+
+  {acceptedPartners.length === 0 ? (
+    <p className="empty-text">
+      Belum ada partner yang diterima.
+      Terima permintaan partner terlebih dahulu.
+    </p>
+  ) : (
+    <div className="mini-partner-grid">
+      {acceptedPartners.map((partner) => (
+        <div className="mini-partner" key={partner.id}>
+          <div className="avatar">
+            {partner.initials}
+          </div>
+
+          <h3>{partner.name}</h3>
+
+          <p>
+            {partner.university}
+          </p>
+
+          <p>
+            {partner.major}
+          </p>
+
+          <button
+            className="primary-button"
+            disabled={roomsLoading}
+            onClick={() => openStudyRoomWithPartner(partner)}
+          >
+            {selectedRoom &&
+            (
+              selectedRoom.user_one === partner.id ||
+              selectedRoom.user_two === partner.id
+            )
+              ? 'Open Study Room'
+              : 'Create Study Room'}
+          </button>
+        </div>
+      ))}
+    </div>
+  )}
+</div>
+
+<div className="content-card room-info-card">
+  <h2>Partner Belajarmu 👥</h2>
+
+  {roomsLoading ? (
+    <p>Memuat ruang belajar...</p>
+  ) : roomError ? (
+    <p>Gagal memuat ruang belajar: {roomError}</p>
+  ) : selectedRoom && roomPartner ? (
+    <div>
+      <h3>{roomPartner.full_name}</h3>
+      <p>{roomPartner.university || 'Universitas belum diisi'}</p>
+      <p>{roomPartner.major || 'Program studi belum diisi'}</p>
+      <p>Status: Ruang belajar tersedia</p>
+    </div>
+  ) : (
+    <p>
+      Belum ada ruang belajar. Terima permintaan partner
+      terlebih dahulu melalui menu Find Partner.
+    </p>
+  )}
+</div>
+
+
         <div className="study-room-grid">
           <div className="timer-card">
             <span className="eyebrow">POMODORO STUDY TIMER</span>
@@ -1018,11 +1420,19 @@ function App() {
 
             <div className="chat-messages">
               {chatMessages.map((item) => (
-                <div className="chat-message" key={item.id}>
-                  <strong>{item.sender}</strong>
-                  <p>{item.message}</p>
-                </div>
-              ))}
+  <div
+    className="chat-message"
+    key={item.id}
+  >
+    <strong>
+      {item.sender_id === currentUser?.id
+        ? 'Kamu'
+        : roomPartner?.full_name || 'Partner'}
+    </strong>
+
+    <p>{item.message}</p>
+  </div>
+))}
             </div>
 
             <form className="chat-input-area" onSubmit={sendMessage}>
@@ -1049,87 +1459,87 @@ function App() {
     )
   }
 
-  function renderPage() {
-    if (activeMenu === 'Dashboard') return renderDashboard()
-    if (activeMenu === 'Find Partner') return renderFindPartner()
-    if (activeMenu === 'My Profile') return renderProfile()
-    if (activeMenu === 'My Schedule') return renderSchedule()
-    if (activeMenu === 'Study Room') return renderStudyRoom()
+    function renderPage() {
+      if (activeMenu === 'Dashboard') return renderDashboard()
+      if (activeMenu === 'Find Partner') return renderFindPartner()
+      if (activeMenu === 'My Profile') return renderProfile()
+      if (activeMenu === 'My Schedule') return renderSchedule()
+      if (activeMenu === 'Study Room') return renderStudyRoom()
 
-    return renderDashboard()
-  }
+      return renderDashboard()
+    }
 
-  if (authLoading) {
-    return <main className="auth-page"><section className="auth-card"><h2>Memuat STUDY MATCH...</h2></section></main>
-  }
+    if (authLoading) {
+      return <main className="auth-page"><section className="auth-card"><h2>Memuat STUDY BUDDY...</h2></section></main>
+    }
 
-  if (!loggedIn) {
-    return (
-      <main className="auth-page">
-        <div className="auth-decoration decoration-one"></div>
-        <div className="auth-decoration decoration-two"></div>
+    if (!loggedIn) {
+      return (
+        <main className="auth-page">
+          <div className="auth-decoration decoration-one"></div>
+          <div className="auth-decoration decoration-two"></div>
 
-        <section className="auth-card">
-          <div className="auth-brand">
-            <div className="brand-logo">S</div>
-            <span>STUDY MATCH</span>
-          </div>
+          <section className="auth-card">
+            <div className="auth-brand">
+              <div className="brand-logo">S</div>
+              <span>STUDY BUDDY</span>
+            </div>
 
-          <div className="auth-illustration">📚</div>
+            <div className="auth-illustration">📚</div>
 
-          <span className="eyebrow">YOUR LEARNING COMPANION</span>
-          <h1>{isRegister ? 'Create Your Account' : 'Welcome Back!'}</h1>
-          <p className="auth-description">
-            {isRegister
-              ? 'Mulai perjalanan belajarmu bersama teman yang tepat.'
-              : 'Find your study partner, reach your goals.'}
-          </p>
+            <span className="eyebrow">YOUR LEARNING COMPANION</span>
+            <h1>{isRegister ? 'Create Your Account' : 'Welcome Back!'}</h1>
+            <p className="auth-description">
+              {isRegister
+                ? 'Mulai perjalanan belajarmu bersama teman yang tepat.'
+                : 'Find your study partner, reach your goals.'}
+            </p>
 
-          <form
-            className="auth-form"
-            onSubmit={isRegister ? handleRegister : handleLogin}
-          >
-            {isRegister && (
+            <form
+              className="auth-form"
+              onSubmit={isRegister ? handleRegister : handleLogin}
+            >
+              {isRegister && (
+                <label>
+                  Nama Lengkap
+                  <input
+                    value={profile.name}
+                    onChange={(event) => {
+                      setProfile({ ...profile, name: event.target.value })
+                      setStudentName(event.target.value)
+                    }}
+                    placeholder="Masukkan nama lengkap"
+                    required
+                  />
+                </label>
+              )}
+
               <label>
-                Nama Lengkap
+                Email Address
                 <input
-                  value={profile.name}
-                  onChange={(event) => {
-                    setProfile({ ...profile, name: event.target.value })
-                    setStudentName(event.target.value)
-                  }}
-                  placeholder="Masukkan nama lengkap"
+                  type="email"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="nama@email.com"
                   required
                 />
               </label>
-            )}
 
-            <label>
-              Email Address
-              <input
-                type="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="nama@email.com"
-                required
-              />
-            </label>
+              <label>
+                Password
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="Masukkan password"
+                  required
+                />
+              </label>
 
-            <label>
-              Password
-              <input
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="Masukkan password"
-                required
-              />
-            </label>
-
-            <button className="primary-button auth-submit" type="submit" disabled={authBusy}>
-              {authBusy ? 'Memproses...' : isRegister ? 'Create Account' : 'Login to Account'} →
-            </button>
-          </form>
+              <button className="primary-button auth-submit" type="submit" disabled={authBusy}>
+                {authBusy ? 'Memproses...' : isRegister ? 'Create Account' : 'Login to Account'} →
+              </button>
+            </form>
 
           <div className="auth-switch">
             {isRegister
@@ -1154,7 +1564,7 @@ function App() {
         <div className="sidebar-brand">
           <div className="brand-logo">S</div>
           <div>
-            <h2>STUDY MATCH</h2>
+            <h2>STUDY BUDDY</h2>
             <span>Study Together</span>
           </div>
         </div>
@@ -1227,7 +1637,7 @@ function App() {
         <div className="dashboard-content">{renderPage()}</div>
 
         <footer className="main-footer">
-          © 2026 STUDY MATCH · Learn Together, Grow Together 💜
+          © 2026 STUDY BUDDY · Learn Together, Grow Together 💜
         </footer>
       </main>
     </div>
